@@ -925,4 +925,840 @@ def create_tool_registry() -> ToolRegistry:
         required_params=["year"]
     ), category="evaluation")
 
+    # =========================================================================
+    # CODE INSPECTION & RESEARCH TOOLS
+    # =========================================================================
+
+    registry.register(Tool(
+        name="read_source_file",
+        description="Read a Python source file to understand existing code patterns",
+        function=read_source_file,
+        parameters={
+            "filename": {"type": "string", "description": "Filename to read (e.g., 'march_madness_2025.py')"}
+        },
+        required_params=["filename"]
+    ), category="research")
+
+    registry.register(Tool(
+        name="list_functions_in_file",
+        description="List all functions and classes defined in a Python file",
+        function=list_functions_in_file,
+        parameters={
+            "filename": {"type": "string", "description": "Filename to analyze"}
+        },
+        required_params=["filename"]
+    ), category="research")
+
+    registry.register(Tool(
+        name="get_function_source",
+        description="Get the source code of a specific function",
+        function=get_function_source,
+        parameters={
+            "filename": {"type": "string", "description": "File containing the function"},
+            "function_name": {"type": "string", "description": "Name of the function"}
+        },
+        required_params=["filename", "function_name"]
+    ), category="research")
+
+    registry.register(Tool(
+        name="analyze_feature_coverage",
+        description="Analyze what features are currently used vs potentially available",
+        function=analyze_feature_coverage,
+        parameters={},
+        required_params=[]
+    ), category="research")
+
+    registry.register(Tool(
+        name="suggest_new_features",
+        description="Suggest new features that could be engineered from existing data",
+        function=suggest_new_features,
+        parameters={},
+        required_params=[]
+    ), category="research")
+
+    registry.register(Tool(
+        name="list_available_models",
+        description="List ML models available for experimentation",
+        function=list_available_models,
+        parameters={},
+        required_params=[]
+    ), category="research")
+
+    # =========================================================================
+    # EXPERIMENTAL MODEL TOOLS
+    # =========================================================================
+
+    registry.register(Tool(
+        name="train_custom_model",
+        description="Train a model with custom configuration",
+        function=train_custom_model,
+        parameters={
+            "model_type": {"type": "string", "description": "Model type: xgboost, random_forest, gradient_boosting, neural_net, svm, knn"},
+            "hyperparameters": {"type": "object", "description": "Model hyperparameters as dict"},
+            "use_feature_selection": {"type": "boolean", "description": "Whether to use RFECV"}
+        },
+        required_params=["model_type"]
+    ), category="experimental")
+
+    registry.register(Tool(
+        name="create_custom_feature",
+        description="Create a new feature from existing data columns",
+        function=create_custom_feature,
+        parameters={
+            "feature_name": {"type": "string", "description": "Name for the new feature"},
+            "formula": {"type": "string", "description": "Python expression using existing feature names"},
+            "description": {"type": "string", "description": "Description of what this feature represents"}
+        },
+        required_params=["feature_name", "formula"]
+    ), category="experimental")
+
+    registry.register(Tool(
+        name="test_feature_importance",
+        description="Test the importance of a specific feature or set of features",
+        function=test_feature_importance,
+        parameters={
+            "feature_indices": {"type": "array", "description": "List of feature indices to test"}
+        },
+        required_params=["feature_indices"]
+    ), category="experimental")
+
+    registry.register(Tool(
+        name="run_experiment",
+        description="Run a controlled experiment comparing configurations",
+        function=run_experiment,
+        parameters={
+            "experiment_name": {"type": "string", "description": "Name for this experiment"},
+            "configurations": {"type": "array", "description": "List of config dicts to compare"}
+        },
+        required_params=["experiment_name", "configurations"]
+    ), category="experimental")
+
+    registry.register(Tool(
+        name="get_experiment_results",
+        description="Get results from previous experiments",
+        function=get_experiment_results,
+        parameters={},
+        required_params=[]
+    ), category="experimental")
+
     return registry
+
+
+# ============================================================================
+# CODE INSPECTION FUNCTIONS
+# ============================================================================
+
+def read_source_file(filename: str) -> Dict[str, Any]:
+    """
+    Read a Python source file to understand existing code patterns.
+
+    Args:
+        filename: Name of file to read
+
+    Returns:
+        Dictionary with file contents and metadata
+    """
+    import ast
+
+    project_root = Path(__file__).parent.parent
+    file_path = project_root / filename
+
+    if not file_path.exists():
+        # Try in agents directory
+        file_path = Path(__file__).parent / filename
+        if not file_path.exists():
+            return {"error": f"File not found: {filename}"}
+
+    try:
+        with open(file_path, 'r') as f:
+            content = f.read()
+
+        # Parse to get structure
+        tree = ast.parse(content)
+
+        imports = []
+        functions = []
+        classes = []
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imports.append(alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                imports.append(f"{node.module}: {[a.name for a in node.names]}")
+            elif isinstance(node, ast.FunctionDef):
+                functions.append({
+                    "name": node.name,
+                    "args": [a.arg for a in node.args.args],
+                    "lineno": node.lineno,
+                    "docstring": ast.get_docstring(node)
+                })
+            elif isinstance(node, ast.ClassDef):
+                methods = [n.name for n in node.body if isinstance(n, ast.FunctionDef)]
+                classes.append({
+                    "name": node.name,
+                    "methods": methods,
+                    "lineno": node.lineno
+                })
+
+        return {
+            "filename": filename,
+            "line_count": len(content.split('\n')),
+            "imports": imports[:20],  # Limit to avoid too much output
+            "functions": functions,
+            "classes": classes,
+            "content_preview": content[:2000] + "..." if len(content) > 2000 else content
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def list_functions_in_file(filename: str) -> Dict[str, Any]:
+    """
+    List all functions and classes in a Python file.
+
+    Args:
+        filename: File to analyze
+
+    Returns:
+        Dictionary with function and class listings
+    """
+    result = read_source_file(filename)
+    if "error" in result:
+        return result
+
+    return {
+        "filename": filename,
+        "functions": [
+            {"name": f["name"], "args": f["args"], "has_docstring": f["docstring"] is not None}
+            for f in result["functions"]
+        ],
+        "classes": result["classes"]
+    }
+
+
+def get_function_source(filename: str, function_name: str) -> Dict[str, Any]:
+    """
+    Get the source code of a specific function.
+
+    Args:
+        filename: File containing the function
+        function_name: Name of the function
+
+    Returns:
+        Dictionary with function source code
+    """
+    import ast
+    import inspect
+
+    project_root = Path(__file__).parent.parent
+    file_path = project_root / filename
+
+    if not file_path.exists():
+        file_path = Path(__file__).parent / filename
+        if not file_path.exists():
+            return {"error": f"File not found: {filename}"}
+
+    try:
+        with open(file_path, 'r') as f:
+            content = f.read()
+
+        tree = ast.parse(content)
+        lines = content.split('\n')
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == function_name:
+                # Get the source lines
+                start_line = node.lineno - 1
+                end_line = node.end_lineno if hasattr(node, 'end_lineno') else start_line + 50
+
+                source_lines = lines[start_line:end_line]
+                source = '\n'.join(source_lines)
+
+                return {
+                    "function_name": function_name,
+                    "filename": filename,
+                    "start_line": node.lineno,
+                    "args": [a.arg for a in node.args.args],
+                    "docstring": ast.get_docstring(node),
+                    "source": source
+                }
+
+        return {"error": f"Function '{function_name}' not found in {filename}"}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def analyze_feature_coverage() -> Dict[str, Any]:
+    """
+    Analyze what features are currently used vs potentially available.
+
+    Returns:
+        Dictionary with feature analysis
+    """
+    data = get_data_instance()
+
+    # Current features used in getSeasonData
+    current_features = [
+        'numWins', 'avgPoss', 'totalPointsPerPoss', 'totalOppPointsPerPoss',
+        'totalfgmPerPoss', 'totalOppFgmPerPoss', 'totalfgaPerPoss', 'totalOppFgaPerPoss',
+        'totalfgm3PerPoss', 'totalOppFgm3PerPoss', 'totalfga3PerPoss', 'totalOppFga3PerPoss',
+        'totalftmPerPoss', 'totalOppFtmPerPoss', 'totalftaPerPoss', 'totalOppFtaPerPoss',
+        'totalorPerPoss', 'totalOppOrPerPoss', 'totaldrPerPoss', 'totalOppDrPerPoss',
+        'totalastPerPoss', 'totalOppAstPerPoss', 'totaltoPerPoss', 'totalOppToPerPoss',
+        'totalstlPerPoss', 'totalOppStlPerPoss', 'totalblkPerPoss', 'totalOppBlkPerPoss',
+        'totalpfPerPoss', 'totalOppPfPerPoss', 'totalDrEff', 'totalOrEff',
+        'totalBlkEff', 'totalOppBlkEff', 'stlPerDr', 'oppStlPerDr',
+        'Power6Conference', 'tournamentSeed', 'ord_rank', 'TourneyAppearances',
+        'sos', 'srs', 'Quality_G_Count', 'Quality_F_Count'
+    ]
+
+    # Available columns in the data
+    reg_columns = list(data.filtered_regular.columns)
+    tourney_columns = list(data.tourney_detailed_pd.columns)
+
+    # Potential features not yet used
+    potential_features = [
+        "Win streak entering tournament",
+        "Performance vs ranked opponents",
+        "Home/Away win percentage",
+        "Scoring variance/consistency",
+        "Clutch performance (close games)",
+        "Conference tournament performance",
+        "Historical tournament seed performance",
+        "Momentum (recent games performance)",
+        "Opponent-adjusted efficiency",
+        "Four factors (eFG%, TOV%, ORB%, FT rate)",
+        "Pace-adjusted stats",
+        "Pythagorean win expectation",
+        "Head-to-head history",
+        "Travel distance to game",
+        "Days rest before game"
+    ]
+
+    return {
+        "current_feature_count": len(current_features),
+        "current_features": current_features,
+        "available_columns": {
+            "regular_season": reg_columns,
+            "tournament": tourney_columns
+        },
+        "potential_new_features": potential_features,
+        "coverage_assessment": "Current features focus on per-possession efficiency. "
+                              "Potential improvements: temporal features (momentum, streaks), "
+                              "context features (opponent quality adjustments), "
+                              "and advanced metrics (four factors, Pythagorean expectation)."
+    }
+
+
+def suggest_new_features() -> Dict[str, Any]:
+    """
+    Suggest new features that could be engineered from existing data.
+
+    Returns:
+        Dictionary with feature suggestions and implementation hints
+    """
+    suggestions = [
+        {
+            "name": "win_streak",
+            "description": "Number of consecutive wins entering the tournament",
+            "implementation": "Track WTeamID wins in chronological order, count streak at DayNum cutoff",
+            "expected_value": "Teams on hot streaks may perform better",
+            "difficulty": "medium"
+        },
+        {
+            "name": "close_game_win_pct",
+            "description": "Win percentage in games decided by 5 points or less",
+            "implementation": "Filter games where abs(WScore - LScore) <= 5, calculate win rate",
+            "expected_value": "Clutch teams may handle tournament pressure better",
+            "difficulty": "easy"
+        },
+        {
+            "name": "scoring_variance",
+            "description": "Standard deviation of points scored",
+            "implementation": "Calculate std of WScore where team is winner + LScore where team is loser",
+            "expected_value": "Consistent teams may be more predictable",
+            "difficulty": "easy"
+        },
+        {
+            "name": "road_warrior_index",
+            "description": "Performance differential between home and away games",
+            "implementation": "Compare avg point differential in H vs A games",
+            "expected_value": "Teams that play well on road handle neutral sites better",
+            "difficulty": "easy"
+        },
+        {
+            "name": "quality_wins",
+            "description": "Number of wins against top-50 ranked opponents",
+            "implementation": "Join with ordinals, filter opponent rank <= 50, count wins",
+            "expected_value": "Quality of victories matters more than quantity",
+            "difficulty": "medium"
+        },
+        {
+            "name": "four_factors_eFG",
+            "description": "Effective field goal percentage: (FGM + 0.5 * FG3M) / FGA",
+            "implementation": "(totalFGM + 0.5 * totalFG3M) / totalFGA",
+            "expected_value": "Better shooting efficiency metric than raw FG%",
+            "difficulty": "easy"
+        },
+        {
+            "name": "four_factors_TOV",
+            "description": "Turnover percentage: TOV / (FGA + 0.44 * FTA + TOV)",
+            "implementation": "totalTO / (totalFGA + 0.44 * totalFTA + totalTO)",
+            "expected_value": "Ball security is crucial in tournament",
+            "difficulty": "easy"
+        },
+        {
+            "name": "four_factors_ORB",
+            "description": "Offensive rebounding percentage",
+            "implementation": "OR / (OR + Opp_DR)",
+            "expected_value": "Second chance points matter",
+            "difficulty": "easy"
+        },
+        {
+            "name": "pythagorean_wins",
+            "description": "Expected wins based on points scored/allowed",
+            "implementation": "wins_expected = games * (pts^13.91 / (pts^13.91 + opp_pts^13.91))",
+            "expected_value": "May identify over/under-performing teams",
+            "difficulty": "medium"
+        },
+        {
+            "name": "conference_strength",
+            "description": "Average SRS of teams in same conference",
+            "implementation": "Group by conference, calculate mean SRS",
+            "expected_value": "Conference quality affects team development",
+            "difficulty": "medium"
+        },
+        {
+            "name": "seed_history_performance",
+            "description": "Historical win rate for this seed number",
+            "implementation": "Lookup table: seed 1 historically wins X%, seed 16 wins Y%",
+            "expected_value": "Prior probabilities by seed",
+            "difficulty": "easy"
+        },
+        {
+            "name": "momentum_score",
+            "description": "Weighted recent performance (last 10 games weighted higher)",
+            "implementation": "Exponential weighting of recent game margins",
+            "expected_value": "Recent form may predict tournament success",
+            "difficulty": "medium"
+        }
+    ]
+
+    return {
+        "suggestion_count": len(suggestions),
+        "suggestions": suggestions,
+        "priority_order": [
+            "four_factors_eFG",  # Easy, proven metric
+            "close_game_win_pct",  # Easy, tournament-relevant
+            "quality_wins",  # Medium, very predictive
+            "momentum_score",  # Medium, captures recent form
+            "pythagorean_wins"  # Medium, identifies luck
+        ],
+        "implementation_note": "Use create_custom_feature tool to implement these, "
+                              "or ask ToolCreatorAgent to build more complex ones."
+    }
+
+
+def list_available_models() -> Dict[str, Any]:
+    """
+    List ML models available for experimentation.
+
+    Returns:
+        Dictionary with model information
+    """
+    models = {
+        "currently_implemented": [
+            {
+                "name": "XGBoost",
+                "type": "gradient_boosting",
+                "pros": "Handles non-linear relationships, feature importance",
+                "cons": "Can overfit, many hyperparameters",
+                "hyperparameters": ["n_estimators", "max_depth", "learning_rate", "reg_alpha", "reg_lambda"]
+            },
+            {
+                "name": "LogisticRegression",
+                "type": "linear",
+                "pros": "Interpretable, well-calibrated probabilities",
+                "cons": "Assumes linear relationships",
+                "hyperparameters": ["C", "penalty", "solver"]
+            },
+            {
+                "name": "Stacking Ensemble",
+                "type": "ensemble",
+                "pros": "Combines strengths of multiple models",
+                "cons": "Slower, more complex",
+                "hyperparameters": ["base_models", "meta_learner"]
+            }
+        ],
+        "available_to_try": [
+            {
+                "name": "RandomForest",
+                "type": "ensemble",
+                "pros": "Robust, handles non-linear, less overfitting than single trees",
+                "cons": "Less interpretable than single model",
+                "hyperparameters": ["n_estimators", "max_depth", "min_samples_split", "max_features"]
+            },
+            {
+                "name": "GradientBoosting",
+                "type": "gradient_boosting",
+                "pros": "Sklearn native, good performance",
+                "cons": "Slower than XGBoost",
+                "hyperparameters": ["n_estimators", "max_depth", "learning_rate", "subsample"]
+            },
+            {
+                "name": "SVM",
+                "type": "kernel",
+                "pros": "Good for high-dimensional data",
+                "cons": "Slow on large datasets, needs scaling",
+                "hyperparameters": ["C", "kernel", "gamma"]
+            },
+            {
+                "name": "KNeighbors",
+                "type": "instance_based",
+                "pros": "Simple, no training phase",
+                "cons": "Slow prediction, sensitive to scale",
+                "hyperparameters": ["n_neighbors", "weights", "metric"]
+            },
+            {
+                "name": "NeuralNetwork",
+                "type": "deep_learning",
+                "pros": "Can learn complex patterns",
+                "cons": "Needs lots of data, hard to tune",
+                "hyperparameters": ["hidden_layers", "activation", "learning_rate", "dropout"]
+            },
+            {
+                "name": "CatBoost",
+                "type": "gradient_boosting",
+                "pros": "Handles categorical features natively",
+                "cons": "Requires additional library",
+                "hyperparameters": ["iterations", "depth", "learning_rate"]
+            },
+            {
+                "name": "LightGBM",
+                "type": "gradient_boosting",
+                "pros": "Fast, memory efficient",
+                "cons": "Requires additional library",
+                "hyperparameters": ["n_estimators", "num_leaves", "learning_rate"]
+            }
+        ],
+        "ensemble_strategies": [
+            "Voting (hard/soft)",
+            "Stacking with meta-learner",
+            "Weighted averaging",
+            "Blending",
+            "Bagging"
+        ],
+        "recommendation": "Try RandomForest and GradientBoosting as alternatives. "
+                         "Consider neural network if dataset is large enough. "
+                         "Ensemble of top 3 models often works best."
+    }
+
+    return models
+
+
+# ============================================================================
+# EXPERIMENTAL MODEL FUNCTIONS
+# ============================================================================
+
+# Store for experiment results
+_experiment_results = {}
+
+
+def train_custom_model(
+    model_type: str,
+    hyperparameters: Optional[Dict] = None,
+    use_feature_selection: bool = True
+) -> Dict[str, Any]:
+    """
+    Train a model with custom configuration.
+
+    Args:
+        model_type: Type of model to train
+        hyperparameters: Custom hyperparameters
+        use_feature_selection: Whether to use RFECV
+
+    Returns:
+        Dictionary with training results
+    """
+    from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+    from sklearn.svm import SVC
+    from sklearn.neighbors import KNeighborsClassifier
+    from sklearn.neural_network import MLPClassifier
+    from sklearn.model_selection import cross_val_score
+    from sklearn.preprocessing import StandardScaler
+
+    data = get_data_instance()
+
+    if not hasattr(data, 'xTrain') or data.xTrain is None:
+        return {"error": "Training data not loaded. Run load_training_data first."}
+
+    hyperparameters = hyperparameters or {}
+
+    # Model factory
+    model_classes = {
+        "xgboost": lambda: __import__('xgboost').XGBClassifier(
+            objective='binary:logistic',
+            n_estimators=hyperparameters.get('n_estimators', 100),
+            max_depth=hyperparameters.get('max_depth', 5),
+            learning_rate=hyperparameters.get('learning_rate', 0.1),
+            reg_alpha=hyperparameters.get('reg_alpha', 0.5),
+            reg_lambda=hyperparameters.get('reg_lambda', 1.0),
+            random_state=42
+        ),
+        "random_forest": lambda: RandomForestClassifier(
+            n_estimators=hyperparameters.get('n_estimators', 100),
+            max_depth=hyperparameters.get('max_depth', 10),
+            min_samples_split=hyperparameters.get('min_samples_split', 2),
+            random_state=42
+        ),
+        "gradient_boosting": lambda: GradientBoostingClassifier(
+            n_estimators=hyperparameters.get('n_estimators', 100),
+            max_depth=hyperparameters.get('max_depth', 5),
+            learning_rate=hyperparameters.get('learning_rate', 0.1),
+            random_state=42
+        ),
+        "svm": lambda: SVC(
+            C=hyperparameters.get('C', 1.0),
+            kernel=hyperparameters.get('kernel', 'rbf'),
+            probability=True,
+            random_state=42
+        ),
+        "knn": lambda: KNeighborsClassifier(
+            n_neighbors=hyperparameters.get('n_neighbors', 5),
+            weights=hyperparameters.get('weights', 'uniform')
+        ),
+        "neural_net": lambda: MLPClassifier(
+            hidden_layer_sizes=hyperparameters.get('hidden_layers', (100, 50)),
+            activation=hyperparameters.get('activation', 'relu'),
+            learning_rate_init=hyperparameters.get('learning_rate', 0.001),
+            max_iter=500,
+            random_state=42
+        )
+    }
+
+    if model_type not in model_classes:
+        return {"error": f"Unknown model type: {model_type}. Available: {list(model_classes.keys())}"}
+
+    try:
+        X, y = data.xTrain, data.yTrain
+
+        # Scale features
+        scaler = StandardScaler()
+        X_scaled = scaler.fit_transform(X)
+
+        # Create model
+        model = model_classes[model_type]()
+
+        # Cross-validation
+        cv_accuracy = cross_val_score(model, X_scaled, y, cv=5, scoring='accuracy')
+        cv_precision = cross_val_score(model, X_scaled, y, cv=5, scoring='precision')
+        cv_f1 = cross_val_score(model, X_scaled, y, cv=5, scoring='f1')
+
+        # Train on full data
+        model.fit(X_scaled, y)
+
+        return {
+            "status": "success",
+            "model_type": model_type,
+            "hyperparameters": hyperparameters,
+            "cv_accuracy": {
+                "mean": float(cv_accuracy.mean()),
+                "std": float(cv_accuracy.std()),
+                "scores": cv_accuracy.tolist()
+            },
+            "cv_precision": {
+                "mean": float(cv_precision.mean()),
+                "std": float(cv_precision.std())
+            },
+            "cv_f1": {
+                "mean": float(cv_f1.mean()),
+                "std": float(cv_f1.std())
+            }
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def create_custom_feature(
+    feature_name: str,
+    formula: str,
+    description: str = ""
+) -> Dict[str, Any]:
+    """
+    Create a new feature from existing data columns.
+
+    Args:
+        feature_name: Name for the new feature
+        formula: Python expression using existing feature names
+        description: Description of what this feature represents
+
+    Returns:
+        Dictionary with creation results
+    """
+    data = get_data_instance()
+
+    if not hasattr(data, 'xTrain') or data.xTrain is None:
+        return {"error": "Training data not loaded."}
+
+    feature_names = [
+        'numWins', 'avgPoss', 'totalPointsPerPoss', 'totalOppPointsPerPoss',
+        'totalfgmPerPoss', 'totalOppFgmPerPoss', 'totalfgaPerPoss', 'totalOppFgaPerPoss',
+        'totalfgm3PerPoss', 'totalOppFgm3PerPoss', 'totalfga3PerPoss', 'totalOppFga3PerPoss',
+        'totalftmPerPoss', 'totalOppFtmPerPoss', 'totalftaPerPoss', 'totalOppFtaPerPoss',
+        'totalorPerPoss', 'totalOppOrPerPoss', 'totaldrPerPoss', 'totalOppDrPerPoss',
+        'totalastPerPoss', 'totalOppAstPerPoss', 'totaltoPerPoss', 'totalOppToPerPoss',
+        'totalstlPerPoss', 'totalOppStlPerPoss', 'totalblkPerPoss', 'totalOppBlkPerPoss',
+        'totalpfPerPoss', 'totalOppPfPerPoss', 'totalDrEff', 'totalOrEff',
+        'totalBlkEff', 'totalOppBlkEff', 'stlPerDr', 'oppStlPerDr',
+        'Power6Conference', 'tournamentSeed', 'ord_rank', 'TourneyAppearances',
+        'sos', 'srs', 'Quality_G_Count', 'Quality_F_Count', 'home'
+    ]
+
+    try:
+        # Create a DataFrame with named columns
+        df = pd.DataFrame(data.xTrain, columns=feature_names[:data.xTrain.shape[1]])
+
+        # Evaluate the formula
+        new_feature = df.eval(formula)
+
+        # Add to training data
+        new_X = np.column_stack([data.xTrain, new_feature.values])
+        data.xTrain = new_X
+
+        return {
+            "status": "success",
+            "feature_name": feature_name,
+            "formula": formula,
+            "description": description,
+            "new_shape": new_X.shape,
+            "sample_values": new_feature.head(10).tolist(),
+            "statistics": {
+                "mean": float(new_feature.mean()),
+                "std": float(new_feature.std()),
+                "min": float(new_feature.min()),
+                "max": float(new_feature.max())
+            }
+        }
+    except Exception as e:
+        return {"error": f"Failed to create feature: {str(e)}"}
+
+
+def test_feature_importance(feature_indices: List[int]) -> Dict[str, Any]:
+    """
+    Test the importance of specific features.
+
+    Args:
+        feature_indices: List of feature indices to test
+
+    Returns:
+        Dictionary with importance analysis
+    """
+    from sklearn.model_selection import cross_val_score
+    from sklearn.preprocessing import StandardScaler
+
+    data = get_data_instance()
+
+    if not hasattr(data, 'xTrain') or data.xTrain is None:
+        return {"error": "Training data not loaded."}
+
+    try:
+        X, y = data.xTrain, data.yTrain
+        scaler = StandardScaler()
+
+        # Test with all features
+        X_scaled = scaler.fit_transform(X)
+        model = __import__('xgboost').XGBClassifier(n_estimators=50, max_depth=3, random_state=42)
+        baseline_score = cross_val_score(model, X_scaled, y, cv=5, scoring='accuracy').mean()
+
+        # Test without selected features
+        X_reduced = np.delete(X, feature_indices, axis=1)
+        X_reduced_scaled = StandardScaler().fit_transform(X_reduced)
+        reduced_score = cross_val_score(model, X_reduced_scaled, y, cv=5, scoring='accuracy').mean()
+
+        # Test with only selected features
+        X_selected = X[:, feature_indices]
+        X_selected_scaled = StandardScaler().fit_transform(X_selected)
+        selected_score = cross_val_score(model, X_selected_scaled, y, cv=5, scoring='accuracy').mean()
+
+        importance_score = baseline_score - reduced_score
+
+        return {
+            "feature_indices": feature_indices,
+            "baseline_accuracy": float(baseline_score),
+            "without_features_accuracy": float(reduced_score),
+            "only_these_features_accuracy": float(selected_score),
+            "importance_score": float(importance_score),
+            "interpretation": "Positive importance means features help. "
+                            f"Removing them drops accuracy by {importance_score:.4f}"
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def run_experiment(
+    experiment_name: str,
+    configurations: List[Dict]
+) -> Dict[str, Any]:
+    """
+    Run a controlled experiment comparing configurations.
+
+    Args:
+        experiment_name: Name for this experiment
+        configurations: List of config dicts with 'model_type' and 'hyperparameters'
+
+    Returns:
+        Dictionary with experiment results
+    """
+    global _experiment_results
+
+    results = []
+    for i, config in enumerate(configurations):
+        model_type = config.get('model_type', 'xgboost')
+        hyperparameters = config.get('hyperparameters', {})
+
+        result = train_custom_model(model_type, hyperparameters)
+        result['config_index'] = i
+        result['config'] = config
+        results.append(result)
+
+    # Find best
+    successful = [r for r in results if r.get('status') == 'success']
+    if successful:
+        best = max(successful, key=lambda x: x['cv_accuracy']['mean'])
+        best_config = best['config']
+        best_accuracy = best['cv_accuracy']['mean']
+    else:
+        best_config = None
+        best_accuracy = 0
+
+    experiment_result = {
+        "experiment_name": experiment_name,
+        "num_configurations": len(configurations),
+        "results": results,
+        "best_config": best_config,
+        "best_accuracy": best_accuracy,
+        "timestamp": str(datetime.now())
+    }
+
+    _experiment_results[experiment_name] = experiment_result
+
+    return experiment_result
+
+
+def get_experiment_results() -> Dict[str, Any]:
+    """
+    Get results from previous experiments.
+
+    Returns:
+        Dictionary with all experiment results
+    """
+    global _experiment_results
+    return {
+        "experiments": list(_experiment_results.keys()),
+        "results": _experiment_results
+    }
+
+
+# Import datetime for experiments
+from datetime import datetime

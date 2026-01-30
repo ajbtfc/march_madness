@@ -41,16 +41,19 @@ def interactive_mode(orchestrator: Orchestrator):
     print("March Madness Multi-Agent System - Interactive Mode")
     print("=" * 60)
     print("\nCommands:")
-    print("  status     - Show pipeline status")
-    print("  agents     - List available agents")
-    print("  tools      - List available tools")
+    print("  status       - Show pipeline status")
+    print("  agents       - List available agents")
+    print("  tools        - List available tools")
     print("  chat <agent> <message> - Chat with an agent")
-    print("  run <stage> - Run a specific stage")
-    print("  checkpoints - List checkpoints")
-    print("  resume <id> - Resume from checkpoint")
-    print("  full       - Run full pipeline")
-    print("  help       - Show this help")
-    print("  quit       - Exit")
+    print("  run <stage>  - Run a specific stage")
+    print("  research     - Run research to identify improvements")
+    print("  improve [area] - Research and create tools (area: features/models/data)")
+    print("  suggest      - Quick suggestions without creating tools")
+    print("  checkpoints  - List checkpoints")
+    print("  resume <id>  - Resume from checkpoint")
+    print("  full         - Run full pipeline")
+    print("  help         - Show this help")
+    print("  quit         - Exit")
     print()
 
     while True:
@@ -68,15 +71,18 @@ def interactive_mode(orchestrator: Orchestrator):
 
             elif cmd == "help":
                 print("\nCommands:")
-                print("  status     - Show pipeline status")
-                print("  agents     - List available agents")
-                print("  tools      - List available tools")
+                print("  status       - Show pipeline status")
+                print("  agents       - List available agents")
+                print("  tools        - List available tools")
                 print("  chat <agent> <message> - Chat with an agent")
-                print("  run <stage> - Run a specific stage")
-                print("  checkpoints - List checkpoints")
-                print("  resume <id> - Resume from checkpoint")
-                print("  full       - Run full pipeline")
-                print("  quit       - Exit")
+                print("  run <stage>  - Run a specific stage")
+                print("  research     - Run research to identify improvements")
+                print("  improve [area] - Research and create tools (area: features/models/data)")
+                print("  suggest      - Quick suggestions without creating tools")
+                print("  checkpoints  - List checkpoints")
+                print("  resume <id>  - Resume from checkpoint")
+                print("  full         - Run full pipeline")
+                print("  quit         - Exit")
 
             elif cmd == "status":
                 status = orchestrator.get_status()
@@ -109,7 +115,8 @@ def interactive_mode(orchestrator: Orchestrator):
             elif cmd == "run":
                 if len(parts) < 2:
                     print("Usage: run <stage_name>")
-                    print("Stages: data_ingestion, data_cleaning, feature_engineering, model_training, model_evaluation")
+                    print("Stages: data_ingestion, data_cleaning, feature_engineering,")
+                    print("        model_training, model_evaluation, research, tool_creator")
                     continue
                 stage_name = parts[1]
                 custom_task = parts[2] if len(parts) > 2 else None
@@ -121,6 +128,45 @@ def interactive_mode(orchestrator: Orchestrator):
                         print(f"  {key}: {str(value)[:500]}...")
                     else:
                         print(f"  {key}: {value}")
+
+            elif cmd == "research":
+                print("\nRunning research analysis...")
+                print("This will analyze current features, models, and data to identify gaps.\n")
+                result = orchestrator.run_single_stage("research",
+                    "Analyze the current prediction system comprehensively. "
+                    "Use analyze_feature_coverage, suggest_new_features, and list_available_models. "
+                    "Provide a prioritized list of improvements to try.")
+                if result.get("status") == "success":
+                    print(f"\nResearch Findings:\n{result.get('result', 'No results')}")
+                else:
+                    print(f"\nResearch failed: {result.get('error', 'Unknown error')}")
+
+            elif cmd == "improve":
+                focus_area = parts[1] if len(parts) > 1 else None
+                if focus_area and focus_area not in ['features', 'models', 'data']:
+                    print("Usage: improve [features|models|data]")
+                    print("  features - Focus on feature engineering")
+                    print("  models   - Focus on model improvements")
+                    print("  data     - Focus on data utilization")
+                    print("  (no arg) - Analyze all areas")
+                    continue
+                print(f"\nRunning improvement cycle{f' focused on {focus_area}' if focus_area else ''}...")
+                print("This will: 1) Research gaps, 2) Create tools, 3) Run experiments\n")
+                result = orchestrator.research_and_improve(focus_area)
+                print("\n" + "=" * 40)
+                print("IMPROVEMENT CYCLE RESULTS")
+                print("=" * 40)
+                if result.get("research"):
+                    print(f"\nResearch: {result['research'].get('status', 'unknown')}")
+                if result.get("tools_created"):
+                    print(f"Tools created: {result['tools_created'].get('status', 'unknown')}")
+                if result.get("experiments"):
+                    print(f"\nExperiment results:\n{str(result['experiments'])[:500]}...")
+
+            elif cmd == "suggest":
+                print("\nGenerating quick improvement suggestions...")
+                result = orchestrator.suggest_improvements()
+                print(f"\nSuggestions:\n{result}")
 
             elif cmd == "checkpoints":
                 checkpoints = orchestrator.list_checkpoints()

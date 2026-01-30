@@ -360,17 +360,44 @@ class Orchestrator:
                     logger.info(f"Target accuracy reached: {self.state.best_accuracy:.4f}")
                     break
 
-                # If not last iteration, ask coordinator for improvement suggestions
+                # If not last iteration, run research and improvement cycle
                 if self.state.iteration < self.config.max_iterations:
-                    logger.info("Asking coordinator for improvement suggestions...")
+                    # Step 1: Research - identify gaps and improvement opportunities
+                    logger.info("Researching potential improvements...")
+                    research_result = self._run_stage(
+                        PipelineStage.ITERATION,
+                        "research",
+                        f"The current model accuracy is {self.state.best_accuracy:.4f}, "
+                        f"below target of {self.config.target_accuracy:.4f}. "
+                        f"Analyze what features are being used, what's missing, and what models "
+                        f"haven't been tried. Use analyze_feature_coverage, suggest_new_features, "
+                        f"and list_available_models to identify gaps. "
+                        f"Provide a prioritized list of specific improvements to try."
+                    )
+
+                    # Step 2: Tool Creation - create any needed tools
+                    if research_result.get("status") == "success":
+                        research_findings = research_result.get("result", "")
+                        logger.info("Creating tools for identified improvements...")
+                        self._run_stage(
+                            PipelineStage.ITERATION,
+                            "tool_creator",
+                            f"Based on research findings:\n{research_findings}\n\n"
+                            f"Create any new tools needed to implement the top improvements. "
+                            f"Focus on: 1) New feature engineering functions, 2) Alternative model configurations, "
+                            f"3) Data processing utilities. Use read_source_file to understand existing patterns "
+                            f"before creating new tools. Test each tool after creation."
+                        )
+
+                    # Step 3: Coordinator decides next action
+                    logger.info("Coordinating next iteration...")
                     self._run_stage(
                         PipelineStage.ITERATION,
                         "coordinator",
-                        f"The current model accuracy is {self.state.best_accuracy:.4f}, "
-                        f"below target of {self.config.target_accuracy:.4f}. "
-                        f"Analyze the situation and suggest improvements. "
-                        f"Consider: feature engineering changes, model hyperparameters, "
-                        f"or creating new tools if needed."
+                        f"Current accuracy: {self.state.best_accuracy:.4f}, target: {self.config.target_accuracy:.4f}. "
+                        f"Research has been done and new tools may have been created. "
+                        f"Decide what specific action to take next: try new features, different model, "
+                        f"or different hyperparameters. Delegate to the appropriate agent."
                     )
 
             self.state.stage = PipelineStage.COMPLETE
@@ -433,6 +460,9 @@ class Orchestrator:
             "feature_engineering": (PipelineStage.FEATURE_ENGINEERING, "feature_engineering"),
             "model_training": (PipelineStage.MODEL_TRAINING, "model_training"),
             "model_evaluation": (PipelineStage.MODEL_EVALUATION, "model_evaluation"),
+            "research": (PipelineStage.ITERATION, "research"),
+            "tool_creator": (PipelineStage.ITERATION, "tool_creator"),
+            "coordinator": (PipelineStage.ITERATION, "coordinator"),
         }
 
         if stage_name not in stage_map:
@@ -476,6 +506,90 @@ class Orchestrator:
         if not self.checkpoint_manager:
             return []
         return self.checkpoint_manager.list_checkpoints()
+
+    def research_and_improve(self, focus_area: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Run a research and improvement cycle to identify and implement enhancements.
+
+        This is useful for exploring improvements without running the full pipeline.
+
+        Args:
+            focus_area: Optional specific area to focus on
+                       ('features', 'models', 'data', or None for all)
+
+        Returns:
+            Dictionary with research findings and any tools created
+        """
+        results = {"research": None, "tools_created": [], "experiments": None}
+
+        # Customize research prompt based on focus area
+        focus_prompts = {
+            "features": "Focus specifically on feature engineering improvements. "
+                       "What new features could be created from the existing data? "
+                       "Use suggest_new_features and analyze_feature_coverage.",
+            "models": "Focus specifically on model improvements. "
+                     "What models haven't been tried? What hyperparameters could be tuned? "
+                     "Use list_available_models to see options.",
+            "data": "Focus specifically on data utilization. "
+                   "Is all available data being used effectively? "
+                   "Check what columns exist in the CSVs vs what's being used."
+        }
+
+        focus_text = focus_prompts.get(focus_area,
+            "Analyze all aspects: features, models, and data utilization.")
+
+        # Step 1: Research
+        logger.info("Running research analysis...")
+        research_result = self._run_stage(
+            PipelineStage.ITERATION,
+            "research",
+            f"Analyze the current prediction system and identify improvements. {focus_text} "
+            f"Provide specific, actionable recommendations with implementation details."
+        )
+        results["research"] = research_result
+
+        if research_result.get("status") != "success":
+            return results
+
+        # Step 2: Create tools for improvements
+        logger.info("Creating tools for identified improvements...")
+        tool_result = self._run_stage(
+            PipelineStage.ITERATION,
+            "tool_creator",
+            f"Based on research findings:\n{research_result.get('result', '')}\n\n"
+            f"Create tools to implement the top 2-3 improvements. "
+            f"For each improvement: 1) Read existing code patterns, 2) Design the tool, "
+            f"3) Create and register it, 4) Test it works."
+        )
+        results["tools_created"] = tool_result
+
+        # Step 3: Run experiments if tools were created
+        if tool_result.get("status") == "success":
+            logger.info("Running experiments with new tools...")
+            exp_result = self.chat_with_agent(
+                "model_training",
+                "Use the new tools that were just created to run experiments. "
+                "Try different configurations and report which works best."
+            )
+            results["experiments"] = exp_result
+
+        return results
+
+    def suggest_improvements(self) -> Dict[str, Any]:
+        """
+        Quick analysis of potential improvements without creating tools.
+
+        Returns:
+            Dictionary with suggestions from the research agent
+        """
+        return self.chat_with_agent(
+            "research",
+            "Analyze the current system and provide a quick summary of: "
+            "1) Top 3 feature engineering improvements to try "
+            "2) Top 3 model/hyperparameter changes to try "
+            "3) Any data that's available but not being used "
+            "Be specific and actionable."
+        )
 
 
 def run_pipeline(

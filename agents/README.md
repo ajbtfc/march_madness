@@ -12,7 +12,17 @@ This system uses multiple specialized agents that collaborate to:
 3. **Feature Engineering** - Create predictive features from raw data
 4. **Model Training** - Train and optimize ML models
 5. **Model Evaluation** - Evaluate performance and identify improvements
-6. **Tool Creation** - Dynamically create new tools when needed
+6. **Research** - Analyze gaps and identify improvement opportunities
+7. **Tool Creation** - Dynamically create new tools for feature engineering, models, etc.
+
+### Self-Improving System
+
+The key innovation is that the system can **identify gaps and create new tools** to fill them:
+
+- **ResearchAgent** analyzes what features/models are being used vs what's possible
+- **ToolCreatorAgent** has full access to numpy, pandas, sklearn, xgboost, and the Data object
+- New tools are created, registered, tested, and used in subsequent iterations
+- The system iterates until reaching target accuracy or max iterations
 
 ## Architecture
 
@@ -97,12 +107,18 @@ python run_agents.py --mock
 python run_agents.py --interactive
 ```
 
-Commands in interactive mode:
+Commands in interactive mode (with new research/improvement capabilities):
 - `status` - Show pipeline status
 - `agents` - List available agents
 - `tools` - List available tools
 - `chat <agent> <message>` - Chat directly with an agent
 - `run <stage>` - Run a specific stage
+- `research` - Run ResearchAgent to analyze gaps and identify improvements
+- `improve [area]` - Full improvement cycle: research -> create tools -> test
+  - `improve features` - Focus on feature engineering gaps
+  - `improve models` - Focus on model/hyperparameter improvements
+  - `improve data` - Focus on data utilization
+- `suggest` - Quick suggestions without creating tools
 - `checkpoints` - List saved checkpoints
 - `resume <id>` - Resume from a checkpoint
 - `full` - Run the complete pipeline

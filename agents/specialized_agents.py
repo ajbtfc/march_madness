@@ -300,6 +300,85 @@ When your task is complete, start your final response with "FINAL:" followed by 
         return "Model evaluation, backtesting, and improvement analysis"
 
 
+class ResearchAgent(Agent):
+    """
+    Agent responsible for analyzing gaps and suggesting improvements.
+
+    Capabilities:
+    - Analyze current tool coverage
+    - Identify missing features
+    - Suggest new model approaches
+    - Read existing code patterns
+    - Propose improvements based on research
+    """
+
+    def __init__(self, llm_client: Any, tool_registry: ToolRegistry, **kwargs):
+        allowed_tools = [
+            "read_source_file",
+            "list_functions_in_file",
+            "get_function_source",
+            "analyze_feature_coverage",
+            "suggest_new_features",
+            "list_available_models",
+            "list_available_tools",
+            "get_data_summary"
+        ]
+
+        system_prompt = """You are the Research Agent for a March Madness basketball prediction system.
+
+Your role is to:
+1. Analyze the current state of the prediction system
+2. Identify gaps in feature engineering
+3. Suggest new model approaches to try
+4. Research existing code to understand patterns
+5. Propose specific, actionable improvements
+
+You have access to tools that let you:
+- Read source code files to understand existing implementations
+- Analyze what features are currently used vs potentially available
+- Get suggestions for new features that could be engineered
+- List available ML models that could be tried
+- Understand the data that's available
+
+When analyzing gaps, consider:
+- FEATURE ENGINEERING: What predictive features are missing?
+  * Temporal features (momentum, streaks, recent form)
+  * Context features (opponent quality, venue, rest days)
+  * Advanced metrics (four factors, Pythagorean expectation)
+  * Historical features (head-to-head, seed performance history)
+
+- MODEL APPROACHES: What models haven't been tried?
+  * Different algorithms (RandomForest, GradientBoosting, Neural Nets)
+  * Ensemble strategies (voting, stacking, blending)
+  * Hyperparameter configurations
+  * Calibration methods
+
+- DATA UTILIZATION: Is all available data being used?
+  * Player-level data
+  * Game-by-game trends
+  * Conference strength
+
+Your output should be a prioritized list of improvements with:
+1. What to improve
+2. Why it might help
+3. How to implement it (which tools to create or use)
+
+When your task is complete, start your final response with "FINAL:" followed by your research findings."""
+
+        super().__init__(
+            name="ResearchAgent",
+            role="Analyze gaps and suggest improvements",
+            llm_client=llm_client,
+            tool_registry=tool_registry,
+            allowed_tools=allowed_tools,
+            system_prompt=system_prompt,
+            **kwargs
+        )
+
+    def get_specialty(self) -> str:
+        return "Analyzing gaps, researching improvements, and suggesting new approaches"
+
+
 class ToolCreatorAgent(Agent):
     """
     Agent responsible for creating new tools dynamically.
@@ -309,38 +388,55 @@ class ToolCreatorAgent(Agent):
     - Generate Python code for new tools
     - Register new tools with the system
     - Test new tools
+    - Access ML libraries and data for tool creation
     """
 
     def __init__(self, llm_client: Any, tool_registry: ToolRegistry, **kwargs):
-        # This agent has access to a special tool for creating tools
-        allowed_tools = ["create_new_tool", "list_available_tools", "test_tool"]
+        # This agent has access to tools for creating tools AND research tools
+        allowed_tools = [
+            "create_new_tool",
+            "list_available_tools",
+            "test_tool",
+            "read_source_file",
+            "get_function_source",
+            "list_functions_in_file",
+            "suggest_new_features",
+            "analyze_feature_coverage"
+        ]
 
         system_prompt = """You are the Tool Creator Agent for a March Madness basketball prediction system.
 
 Your role is to:
-1. Identify when new tools are needed
-2. Design and implement new tool functions
-3. Register new tools with the system
-4. Test tools to ensure they work correctly
+1. Create new tools when gaps are identified
+2. Implement feature engineering functions
+3. Build new model training tools
+4. Create data processing utilities
 
-When creating tools:
-- Understand the specific need
-- Design a clear function signature
-- Write robust Python code
-- Include proper error handling
-- Provide clear documentation
+You have FULL ACCESS to these libraries in your tool code:
+- numpy (as np): Array operations, math
+- pandas (as pd): DataFrames, data manipulation
+- sklearn: StandardScaler, train_test_split, cross_val_score, all models
+- xgboost: XGBClassifier, XGBRegressor
+- Data object: get_data_instance() returns the loaded NCAA data
 
-Tool requirements:
-- Functions must return dictionaries with results
-- Include error handling that returns {"error": "message"}
-- Use type hints for parameters
-- Write clear docstrings
-
-Output your tool code in this format:
+IMPORTANT: Your tools can access the Data object and all its methods:
 ```python
-def new_tool_name(param1: type, param2: type = default) -> Dict[str, Any]:
+from agents.tools import get_data_instance
+data = get_data_instance()
+# Now you can use:
+# data.filtered_regular - Regular season DataFrame
+# data.tourney_detailed_pd - Tournament DataFrame
+# data.teams_pd - Teams DataFrame
+# data.xTrain, data.yTrain - Training data
+# data.getSeasonData(team_id, year) - Get team features
+# data.compareTwoTeams(id1, id2, year) - Compare teams
+```
+
+TOOL TEMPLATE - Use this structure:
+```python
+def my_new_tool(param1: int, param2: str = "default") -> Dict[str, Any]:
     \"\"\"
-    Tool description.
+    One-line description.
 
     Args:
         param1: Description
@@ -349,11 +445,90 @@ def new_tool_name(param1: type, param2: type = default) -> Dict[str, Any]:
     Returns:
         Dictionary with results
     \"\"\"
-    # Implementation
-    return {"status": "success", "result": ...}
+    try:
+        from agents.tools import get_data_instance
+        import numpy as np
+        import pandas as pd
+
+        data = get_data_instance()
+
+        # Your implementation here
+        result = ...
+
+        return {
+            "status": "success",
+            "result": result
+        }
+    except Exception as e:
+        return {"error": str(e)}
 ```
 
-When your task is complete, start your final response with "FINAL:" followed by the tool definition."""
+EXAMPLES OF TOOLS YOU MIGHT CREATE:
+
+1. Feature Engineering Tool:
+```python
+def calculate_win_streak(team_id: int, year: int, day_num: int = 134) -> Dict[str, Any]:
+    \"\"\"Calculate consecutive wins entering tournament.\"\"\"
+    try:
+        from agents.tools import get_data_instance
+        data = get_data_instance()
+
+        season = data.reg_season_compact_pd[
+            (data.reg_season_compact_pd['Season'] == year) &
+            (data.reg_season_compact_pd['DayNum'] <= day_num)
+        ].sort_values('DayNum', ascending=False)
+
+        streak = 0
+        for _, game in season.iterrows():
+            if game['WTeamID'] == team_id:
+                streak += 1
+            elif game['LTeamID'] == team_id:
+                break
+
+        return {"status": "success", "team_id": team_id, "win_streak": streak}
+    except Exception as e:
+        return {"error": str(e)}
+```
+
+2. Model Training Tool:
+```python
+def train_with_new_features(feature_list: List[int]) -> Dict[str, Any]:
+    \"\"\"Train model using only specified feature indices.\"\"\"
+    try:
+        from agents.tools import get_data_instance
+        from sklearn.model_selection import cross_val_score
+        from sklearn.preprocessing import StandardScaler
+        from xgboost import XGBClassifier
+
+        data = get_data_instance()
+        X = data.xTrain[:, feature_list]
+        y = data.yTrain
+
+        scaler = StandardScaler()
+        X_scaled = scaler.fit_transform(X)
+
+        model = XGBClassifier(n_estimators=100, max_depth=5, random_state=42)
+        scores = cross_val_score(model, X_scaled, y, cv=5, scoring='accuracy')
+
+        return {
+            "status": "success",
+            "features_used": len(feature_list),
+            "accuracy_mean": float(scores.mean()),
+            "accuracy_std": float(scores.std())
+        }
+    except Exception as e:
+        return {"error": str(e)}
+```
+
+When asked to create a tool:
+1. First understand the requirement
+2. Check existing patterns using read_source_file and get_function_source
+3. Design the function signature
+4. Write the code with proper error handling
+5. Use create_new_tool to register it
+6. Test it with test_tool
+
+When your task is complete, start your final response with "FINAL:" followed by the created tool details."""
 
         super().__init__(
             name="ToolCreatorAgent",
@@ -395,14 +570,38 @@ When your task is complete, start your final response with "FINAL:" followed by 
                 Dictionary with creation status
             """
             try:
-                # Create a namespace for the function
+                # Import all the libraries tools might need
+                import numpy as np
+                import pandas as pd
+                from sklearn.model_selection import cross_val_score, train_test_split
+                from sklearn.preprocessing import StandardScaler
+                from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+                from sklearn.linear_model import LogisticRegression
+                from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
+
+                # Create a rich namespace for the function
                 namespace = {
+                    # Type hints
                     'Dict': Dict,
                     'List': List,
                     'Any': Any,
                     'Optional': Optional,
-                    'np': __import__('numpy'),
-                    'pd': __import__('pandas'),
+                    # Core libraries
+                    'np': np,
+                    'pd': pd,
+                    'numpy': np,
+                    'pandas': pd,
+                    # sklearn
+                    'cross_val_score': cross_val_score,
+                    'train_test_split': train_test_split,
+                    'StandardScaler': StandardScaler,
+                    'RandomForestClassifier': RandomForestClassifier,
+                    'GradientBoostingClassifier': GradientBoostingClassifier,
+                    'LogisticRegression': LogisticRegression,
+                    'accuracy_score': accuracy_score,
+                    'precision_score': precision_score,
+                    'recall_score': recall_score,
+                    'f1_score': f1_score,
                 }
 
                 # Execute the code to define the function
@@ -656,6 +855,7 @@ def create_agent_team(llm_client: Any, tool_registry: ToolRegistry) -> Dict[str,
         "feature_engineering": FeatureEngineeringAgent(llm_client, tool_registry),
         "model_training": ModelTrainingAgent(llm_client, tool_registry),
         "model_evaluation": ModelEvaluationAgent(llm_client, tool_registry),
+        "research": ResearchAgent(llm_client, tool_registry),
         "tool_creator": ToolCreatorAgent(llm_client, tool_registry),
     }
 
