@@ -1,0 +1,521 @@
+"""
+Orchestrator for the multi-agent March Madness prediction pipeline.
+
+Manages the full workflow from data ingestion to model evaluation,
+with checkpointing for fault tolerance.
+"""
+
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any, Dict, List, Optional, Callable
+
+from .base import Agent, ToolRegistry
+from .checkpoint import CheckpointManager, CheckpointContext
+from .ollama_client import OllamaClient, OllamaConfig, create_client
+from .tools import create_tool_registry
+from .specialized_agents import create_agent_team
+
+logger = logging.getLogger(__name__)
+
+
+class PipelineStage(Enum):
+    """Stages in the ML pipeline."""
+    INIT = "initialization"
+    DATA_INGESTION = "data_ingestion"
+    DATA_CLEANING = "data_cleaning"
+    FEATURE_ENGINEERING = "feature_engineering"
+    MODEL_TRAINING = "model_training"
+    MODEL_EVALUATION = "model_evaluation"
+    ITERATION = "iteration"
+    COMPLETE = "complete"
+
+
+@dataclass
+class PipelineConfig:
+    """Configuration for the pipeline."""
+    gender: str = "men"
+    start_year: int = 2003
+    end_year: int = 2024
+    model_type: str = "xgboost"
+    metric: str = "accuracy"
+    max_iterations: int = 3
+    target_accuracy: float = 0.70
+    checkpoint_enabled: bool = True
+    checkpoint_dir: str = "checkpoints"
+    ollama_model: str = "llama3.2"
+    ollama_base_url: str = "http://localhost:11434"
+    use_mock_llm: bool = False  # For testing without Ollama
+
+
+@dataclass
+class PipelineState:
+    """Current state of the pipeline."""
+    stage: PipelineStage = PipelineStage.INIT
+    iteration: int = 0
+    best_accuracy: float = 0.0
+    last_evaluation: Optional[Dict] = None
+    errors: List[str] = field(default_factory=list)
+    history: List[Dict] = field(default_factory=list)
+    start_time: Optional[datetime] = None
+    end_time: Optional[datetime] = None
+
+    def to_dict(self) -> Dict:
+        return {
+            "stage": self.stage.value,
+            "iteration": self.iteration,
+            "best_accuracy": self.best_accuracy,
+            "last_evaluation": self.last_evaluation,
+            "errors": self.errors,
+            "history": self.history,
+            "start_time": self.start_time.isoformat() if self.start_time else None,
+            "end_time": self.end_time.isoformat() if self.end_time else None
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict) -> 'PipelineState':
+        state = cls()
+        state.stage = PipelineStage(data.get("stage", "initialization"))
+        state.iteration = data.get("iteration", 0)
+        state.best_accuracy = data.get("best_accuracy", 0.0)
+        state.last_evaluation = data.get("last_evaluation")
+        state.errors = data.get("errors", [])
+        state.history = data.get("history", [])
+        if data.get("start_time"):
+            state.start_time = datetime.fromisoformat(data["start_time"])
+        if data.get("end_time"):
+            state.end_time = datetime.fromisoformat(data["end_time"])
+        return state
+
+
+class Orchestrator:
+    """
+    Manages the multi-agent ML pipeline.
+
+    Coordinates specialized agents through the full workflow:
+    1. Data Ingestion
+    2. Data Cleaning
+    3. Feature Engineering
+    4. Model Training
+    5. Model Evaluation
+    6. Iteration (if needed)
+
+    Features:
+    - Automatic checkpointing at each stage
+    - Resume from checkpoint on failure
+    - Iterative improvement loop
+    - Progress tracking and logging
+    """
+
+    def __init__(self, config: Optional[PipelineConfig] = None):
+        self.config = config or PipelineConfig()
+        self.state = PipelineState()
+        self.checkpoint_manager = None
+        self.llm_client = None
+        self.tool_registry = None
+        self.agents = None
+
+        # Initialize components
+        self._initialize()
+
+    def _initialize(self):
+        """Initialize all components."""
+        logger.info("Initializing orchestrator...")
+
+        # Create checkpoint manager
+        if self.config.checkpoint_enabled:
+            self.checkpoint_manager = CheckpointManager(
+                checkpoint_dir=self.config.checkpoint_dir,
+                max_checkpoints=10
+            )
+            logger.info(f"Checkpoint manager initialized: {self.checkpoint_manager.current_run_id}")
+
+        # Create LLM client
+        ollama_config = OllamaConfig(
+            base_url=self.config.ollama_base_url,
+            model=self.config.ollama_model
+        )
+        self.llm_client = create_client(
+            use_mock=self.config.use_mock_llm,
+            **ollama_config.__dict__
+        )
+        logger.info(f"LLM client initialized: {type(self.llm_client).__name__}")
+
+        # Create tool registry
+        self.tool_registry = create_tool_registry()
+        logger.info(f"Tool registry initialized with {len(self.tool_registry.list_tools())} tools")
+
+        # Create agent team
+        self.agents = create_agent_team(self.llm_client, self.tool_registry)
+        logger.info(f"Agent team initialized with {len(self.agents)} agents")
+
+    def _save_checkpoint(self, stage: str, description: str, artifacts: Optional[Dict] = None):
+        """Save a checkpoint for the current state."""
+        if not self.checkpoint_manager:
+            return
+
+        agent_states = {
+            name: agent.get_state()
+            for name, agent in self.agents.items()
+        }
+
+        self.checkpoint_manager.save_checkpoint(
+            stage=stage,
+            description=description,
+            agent_states=agent_states,
+            pipeline_state=self.state.to_dict(),
+            data_artifacts=artifacts
+        )
+
+    def _load_checkpoint(self, checkpoint_id: Optional[str] = None) -> bool:
+        """Load state from a checkpoint."""
+        if not self.checkpoint_manager:
+            return False
+
+        checkpoint = self.checkpoint_manager.load_checkpoint(checkpoint_id)
+        if not checkpoint:
+            return False
+
+        # Restore pipeline state
+        if "pipeline_state" in checkpoint:
+            self.state = PipelineState.from_dict(checkpoint["pipeline_state"])
+
+        # Restore agent states
+        if "agent_states" in checkpoint:
+            for name, state in checkpoint["agent_states"].items():
+                if name in self.agents:
+                    self.agents[name].restore_state(state)
+
+        logger.info(f"Restored from checkpoint: {checkpoint.get('checkpoint_id')}")
+        return True
+
+    def _run_stage(
+        self,
+        stage: PipelineStage,
+        agent_name: str,
+        task: str,
+        artifacts_callback: Optional[Callable] = None
+    ) -> Dict[str, Any]:
+        """Run a single pipeline stage."""
+        logger.info(f"Starting stage: {stage.value}")
+        self.state.stage = stage
+
+        agent = self.agents.get(agent_name)
+        if not agent:
+            raise ValueError(f"Unknown agent: {agent_name}")
+
+        start_time = time.time()
+
+        try:
+            result = agent.run(task)
+            elapsed = time.time() - start_time
+
+            stage_result = {
+                "stage": stage.value,
+                "agent": agent_name,
+                "result": result,
+                "elapsed_time": elapsed,
+                "status": "success"
+            }
+
+            self.state.history.append(stage_result)
+
+            # Save checkpoint
+            artifacts = artifacts_callback() if artifacts_callback else None
+            self._save_checkpoint(
+                stage=stage.value,
+                description=f"Completed {stage.value}",
+                artifacts=artifacts
+            )
+
+            return stage_result
+
+        except Exception as e:
+            elapsed = time.time() - start_time
+            error_msg = f"Error in {stage.value}: {str(e)}"
+            logger.error(error_msg)
+            self.state.errors.append(error_msg)
+
+            stage_result = {
+                "stage": stage.value,
+                "agent": agent_name,
+                "error": str(e),
+                "elapsed_time": elapsed,
+                "status": "failed"
+            }
+
+            self.state.history.append(stage_result)
+
+            # Save error checkpoint
+            self._save_checkpoint(
+                stage=f"{stage.value}_error",
+                description=f"Error in {stage.value}: {str(e)}"
+            )
+
+            return stage_result
+
+    def run(self, resume_from_checkpoint: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Run the full ML pipeline.
+
+        Args:
+            resume_from_checkpoint: Optional checkpoint ID to resume from
+
+        Returns:
+            Dictionary with pipeline results
+        """
+        self.state.start_time = datetime.now()
+        logger.info("=" * 60)
+        logger.info("Starting March Madness ML Pipeline")
+        logger.info("=" * 60)
+
+        # Try to resume from checkpoint
+        if resume_from_checkpoint:
+            if self._load_checkpoint(resume_from_checkpoint):
+                logger.info(f"Resuming from stage: {self.state.stage.value}")
+            else:
+                logger.warning("Could not load checkpoint, starting fresh")
+
+        try:
+            # Stage 1: Data Ingestion
+            if self.state.stage.value <= PipelineStage.DATA_INGESTION.value:
+                result = self._run_stage(
+                    PipelineStage.DATA_INGESTION,
+                    "data_ingestion",
+                    f"Load all NCAA basketball data for {self.config.gender}'s tournaments. "
+                    f"Explore the available data files and provide a comprehensive summary."
+                )
+                if result["status"] == "failed":
+                    return self._finalize(success=False)
+
+            # Stage 2: Data Cleaning
+            if self.state.stage.value <= PipelineStage.DATA_CLEANING.value:
+                result = self._run_stage(
+                    PipelineStage.DATA_CLEANING,
+                    "data_cleaning",
+                    f"Check data quality for all datasets. Identify any issues with missing values, "
+                    f"outliers, or inconsistencies. Prepare the data for training using years "
+                    f"{self.config.start_year} to {self.config.end_year}."
+                )
+                if result["status"] == "failed":
+                    return self._finalize(success=False)
+
+            # Stage 3: Feature Engineering
+            if self.state.stage.value <= PipelineStage.FEATURE_ENGINEERING.value:
+                result = self._run_stage(
+                    PipelineStage.FEATURE_ENGINEERING,
+                    "feature_engineering",
+                    f"Create training data from years {self.config.start_year} to {self.config.end_year}. "
+                    f"Perform feature selection to identify the most important predictors."
+                )
+                if result["status"] == "failed":
+                    return self._finalize(success=False)
+
+            # Iteration loop
+            while self.state.iteration < self.config.max_iterations:
+                self.state.iteration += 1
+                logger.info(f"--- Iteration {self.state.iteration}/{self.config.max_iterations} ---")
+
+                # Stage 4: Model Training
+                result = self._run_stage(
+                    PipelineStage.MODEL_TRAINING,
+                    "model_training",
+                    f"Train a {self.config.model_type} model optimizing for {self.config.metric}. "
+                    f"Make sure training data is loaded first."
+                )
+                if result["status"] == "failed":
+                    continue  # Try again in next iteration
+
+                # Stage 5: Model Evaluation
+                result = self._run_stage(
+                    PipelineStage.MODEL_EVALUATION,
+                    "model_evaluation",
+                    f"Evaluate the trained model. Run cross-validation and backtest on "
+                    f"recent tournament years. Report accuracy, precision, recall, and F1 scores."
+                )
+
+                # Extract accuracy from result
+                if result["status"] == "success":
+                    self.state.last_evaluation = result
+                    # Try to parse accuracy from the result
+                    result_text = str(result.get("result", ""))
+                    if "accuracy" in result_text.lower():
+                        # Simple extraction - in practice would be more robust
+                        import re
+                        match = re.search(r'accuracy[:\s]+(\d+\.?\d*)', result_text.lower())
+                        if match:
+                            accuracy = float(match.group(1))
+                            if accuracy < 1:  # It's a decimal
+                                accuracy = accuracy
+                            else:  # It's a percentage
+                                accuracy = accuracy / 100
+                            if accuracy > self.state.best_accuracy:
+                                self.state.best_accuracy = accuracy
+                                logger.info(f"New best accuracy: {accuracy:.4f}")
+
+                # Check if we've reached target
+                if self.state.best_accuracy >= self.config.target_accuracy:
+                    logger.info(f"Target accuracy reached: {self.state.best_accuracy:.4f}")
+                    break
+
+                # If not last iteration, ask coordinator for improvement suggestions
+                if self.state.iteration < self.config.max_iterations:
+                    logger.info("Asking coordinator for improvement suggestions...")
+                    self._run_stage(
+                        PipelineStage.ITERATION,
+                        "coordinator",
+                        f"The current model accuracy is {self.state.best_accuracy:.4f}, "
+                        f"below target of {self.config.target_accuracy:.4f}. "
+                        f"Analyze the situation and suggest improvements. "
+                        f"Consider: feature engineering changes, model hyperparameters, "
+                        f"or creating new tools if needed."
+                    )
+
+            self.state.stage = PipelineStage.COMPLETE
+            return self._finalize(success=True)
+
+        except Exception as e:
+            logger.error(f"Pipeline failed with error: {e}")
+            self.state.errors.append(str(e))
+            return self._finalize(success=False)
+
+    def _finalize(self, success: bool) -> Dict[str, Any]:
+        """Finalize the pipeline and return results."""
+        self.state.end_time = datetime.now()
+
+        duration = None
+        if self.state.start_time and self.state.end_time:
+            duration = (self.state.end_time - self.state.start_time).total_seconds()
+
+        result = {
+            "success": success,
+            "final_stage": self.state.stage.value,
+            "iterations": self.state.iteration,
+            "best_accuracy": self.state.best_accuracy,
+            "duration_seconds": duration,
+            "errors": self.state.errors,
+            "history": self.state.history
+        }
+
+        # Save final checkpoint
+        self._save_checkpoint(
+            stage="final",
+            description=f"Pipeline {'completed' if success else 'failed'}",
+            artifacts={"final_result": result}
+        )
+
+        logger.info("=" * 60)
+        logger.info(f"Pipeline {'completed' if success else 'failed'}")
+        logger.info(f"Best accuracy: {self.state.best_accuracy:.4f}")
+        logger.info(f"Iterations: {self.state.iteration}")
+        if duration:
+            logger.info(f"Duration: {duration:.1f}s")
+        logger.info("=" * 60)
+
+        return result
+
+    def run_single_stage(self, stage_name: str, custom_task: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Run a single stage of the pipeline (useful for debugging).
+
+        Args:
+            stage_name: Name of the stage to run
+            custom_task: Optional custom task description
+
+        Returns:
+            Stage result dictionary
+        """
+        stage_map = {
+            "data_ingestion": (PipelineStage.DATA_INGESTION, "data_ingestion"),
+            "data_cleaning": (PipelineStage.DATA_CLEANING, "data_cleaning"),
+            "feature_engineering": (PipelineStage.FEATURE_ENGINEERING, "feature_engineering"),
+            "model_training": (PipelineStage.MODEL_TRAINING, "model_training"),
+            "model_evaluation": (PipelineStage.MODEL_EVALUATION, "model_evaluation"),
+        }
+
+        if stage_name not in stage_map:
+            return {"error": f"Unknown stage: {stage_name}. Available: {list(stage_map.keys())}"}
+
+        stage, agent_name = stage_map[stage_name]
+        task = custom_task or f"Execute the {stage_name} stage of the pipeline."
+
+        return self._run_stage(stage, agent_name, task)
+
+    def chat_with_agent(self, agent_name: str, message: str) -> str:
+        """
+        Have a direct conversation with a specific agent.
+
+        Args:
+            agent_name: Name of the agent to chat with
+            message: Message to send
+
+        Returns:
+            Agent's response
+        """
+        if agent_name not in self.agents:
+            return f"Unknown agent: {agent_name}. Available: {list(self.agents.keys())}"
+
+        return self.agents[agent_name].run(message)
+
+    def get_status(self) -> Dict[str, Any]:
+        """Get current pipeline status."""
+        return {
+            "current_stage": self.state.stage.value,
+            "iteration": self.state.iteration,
+            "best_accuracy": self.state.best_accuracy,
+            "error_count": len(self.state.errors),
+            "agents": list(self.agents.keys()),
+            "tools": self.tool_registry.list_tools(),
+            "checkpoint_run_id": self.checkpoint_manager.current_run_id if self.checkpoint_manager else None
+        }
+
+    def list_checkpoints(self) -> List[Dict[str, Any]]:
+        """List all available checkpoints."""
+        if not self.checkpoint_manager:
+            return []
+        return self.checkpoint_manager.list_checkpoints()
+
+
+def run_pipeline(
+    gender: str = "men",
+    start_year: int = 2003,
+    end_year: int = 2024,
+    model_type: str = "xgboost",
+    target_accuracy: float = 0.70,
+    max_iterations: int = 3,
+    ollama_model: str = "llama3.2",
+    use_mock: bool = False,
+    resume_checkpoint: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Convenience function to run the full pipeline.
+
+    Args:
+        gender: 'men' or 'women'
+        start_year: First year of training data
+        end_year: Last year of training data
+        model_type: Type of model to train
+        target_accuracy: Target accuracy to achieve
+        max_iterations: Maximum improvement iterations
+        ollama_model: Ollama model to use
+        use_mock: Use mock LLM for testing
+        resume_checkpoint: Checkpoint ID to resume from
+
+    Returns:
+        Pipeline results dictionary
+    """
+    config = PipelineConfig(
+        gender=gender,
+        start_year=start_year,
+        end_year=end_year,
+        model_type=model_type,
+        target_accuracy=target_accuracy,
+        max_iterations=max_iterations,
+        ollama_model=ollama_model,
+        use_mock_llm=use_mock
+    )
+
+    orchestrator = Orchestrator(config)
+    return orchestrator.run(resume_from_checkpoint=resume_checkpoint)
