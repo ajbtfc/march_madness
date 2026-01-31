@@ -21,7 +21,7 @@ class OllamaConfig:
     model: str = "llama3.2"  # Default model, can be changed
     temperature: float = 0.7
     max_tokens: int = 4096
-    timeout: int = 120  # seconds
+    timeout: int = 300  # seconds (5 minutes for smaller models)
     stream: bool = False
 
 
