@@ -1041,6 +1041,90 @@ def create_tool_registry() -> ToolRegistry:
         required_params=[]
     ), category="experimental")
 
+    # =========================================================================
+    # METRICS TRACKING & VISUALIZATION TOOLS
+    # =========================================================================
+
+    registry.register(Tool(
+        name="record_metrics",
+        description="Record metrics for the current iteration (accuracy, precision, recall, f1)",
+        function=record_metrics,
+        parameters={
+            "iteration": {"type": "integer", "description": "Iteration number"},
+            "accuracy": {"type": "number", "description": "Model accuracy"},
+            "precision": {"type": "number", "description": "Optional precision score"},
+            "recall": {"type": "number", "description": "Optional recall score"},
+            "f1": {"type": "number", "description": "Optional F1 score"},
+            "brier_score": {"type": "number", "description": "Optional Brier score"},
+            "model_type": {"type": "string", "description": "Type of model used"},
+            "features_used": {"type": "integer", "description": "Number of features used"},
+            "notes": {"type": "string", "description": "Optional notes about this iteration"}
+        },
+        required_params=["iteration", "accuracy"]
+    ), category="visualization")
+
+    registry.register(Tool(
+        name="get_metrics_history",
+        description="Get the full history of recorded metrics across all iterations",
+        function=get_metrics_history,
+        parameters={},
+        required_params=[]
+    ), category="visualization")
+
+    registry.register(Tool(
+        name="check_convergence",
+        description="Check if the model has converged and should stop training",
+        function=check_convergence,
+        parameters={
+            "patience": {"type": "integer", "description": "Number of iterations to look back (default: 3)"},
+            "min_improvement": {"type": "number", "description": "Minimum improvement threshold (default: 0.005)"},
+            "metric": {"type": "string", "description": "Metric to check (default: accuracy)"}
+        },
+        required_params=[]
+    ), category="visualization")
+
+    registry.register(Tool(
+        name="plot_metrics_history",
+        description="Create a plot of metrics over iterations and save to file",
+        function=plot_metrics_history,
+        parameters={
+            "metrics": {"type": "array", "description": "List of metrics to plot (default: accuracy, f1)"},
+            "save_path": {"type": "string", "description": "Optional path to save the plot"},
+            "show_annotations": {"type": "boolean", "description": "Whether to annotate best points"}
+        },
+        required_params=[]
+    ), category="visualization")
+
+    registry.register(Tool(
+        name="plot_experiment_comparison",
+        description="Create a comparison plot of different experiments",
+        function=plot_experiment_comparison,
+        parameters={
+            "experiment_names": {"type": "array", "description": "Names of experiments to compare"},
+            "metric": {"type": "string", "description": "Metric to compare (default: accuracy)"},
+            "save_path": {"type": "string", "description": "Optional path to save the plot"}
+        },
+        required_params=[]
+    ), category="visualization")
+
+    registry.register(Tool(
+        name="generate_progress_report",
+        description="Generate a comprehensive progress report with recommendations",
+        function=generate_progress_report,
+        parameters={},
+        required_params=[]
+    ), category="visualization")
+
+    registry.register(Tool(
+        name="save_metrics_report",
+        description="Save a detailed metrics report to a JSON file",
+        function=save_metrics_report,
+        parameters={
+            "filepath": {"type": "string", "description": "Optional path to save the report"}
+        },
+        required_params=[]
+    ), category="visualization")
+
     return registry
 
 
@@ -1762,3 +1846,557 @@ def get_experiment_results() -> Dict[str, Any]:
 
 # Import datetime for experiments
 from datetime import datetime
+
+# ============================================================================
+# METRICS TRACKING AND VISUALIZATION
+# ============================================================================
+
+class MetricsTracker:
+    """
+    Track metrics across iterations for visualization and analysis.
+
+    This class maintains a history of all metrics recorded during the pipeline
+    and provides methods to visualize and analyze improvement over time.
+    """
+
+    def __init__(self):
+        self.history = []
+        self.experiments = {}
+
+    def record_iteration(
+        self,
+        iteration: int,
+        accuracy: float,
+        precision: float = None,
+        recall: float = None,
+        f1: float = None,
+        brier_score: float = None,
+        model_type: str = None,
+        features_used: int = None,
+        config: Dict = None,
+        notes: str = None
+    ):
+        """Record metrics for an iteration."""
+        record = {
+            "iteration": iteration,
+            "timestamp": datetime.now().isoformat(),
+            "accuracy": accuracy,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+            "brier_score": brier_score,
+            "model_type": model_type,
+            "features_used": features_used,
+            "config": config,
+            "notes": notes
+        }
+        self.history.append(record)
+        return record
+
+    def get_history(self) -> List[Dict]:
+        """Get full metrics history."""
+        return self.history
+
+    def get_best_iteration(self, metric: str = "accuracy") -> Dict:
+        """Get the iteration with the best value for a given metric."""
+        if not self.history:
+            return None
+        valid = [h for h in self.history if h.get(metric) is not None]
+        if not valid:
+            return None
+        return max(valid, key=lambda x: x[metric])
+
+    def get_improvement_trend(self, metric: str = "accuracy") -> Dict:
+        """Analyze improvement trend for a metric."""
+        if len(self.history) < 2:
+            return {"trend": "insufficient_data", "iterations": len(self.history)}
+
+        values = [h.get(metric) for h in self.history if h.get(metric) is not None]
+        if len(values) < 2:
+            return {"trend": "insufficient_data", "valid_values": len(values)}
+
+        # Calculate improvement
+        first_value = values[0]
+        last_value = values[-1]
+        best_value = max(values)
+
+        # Check for convergence (no improvement in last N iterations)
+        recent_values = values[-3:] if len(values) >= 3 else values
+        recent_std = np.std(recent_values) if len(recent_values) > 1 else 0
+        is_converged = recent_std < 0.005  # Less than 0.5% variation
+
+        return {
+            "trend": "improving" if last_value > first_value else "declining",
+            "first_value": first_value,
+            "last_value": last_value,
+            "best_value": best_value,
+            "total_improvement": last_value - first_value,
+            "improvement_rate": (last_value - first_value) / len(values),
+            "is_converged": is_converged,
+            "recent_std": float(recent_std),
+            "iterations": len(values)
+        }
+
+    def to_dataframe(self) -> pd.DataFrame:
+        """Convert history to a pandas DataFrame."""
+        return pd.DataFrame(self.history)
+
+    def save_to_file(self, filepath: str):
+        """Save metrics history to a JSON file."""
+        import json
+        with open(filepath, 'w') as f:
+            json.dump({
+                "history": self.history,
+                "experiments": self.experiments
+            }, f, indent=2, default=str)
+
+    def load_from_file(self, filepath: str):
+        """Load metrics history from a JSON file."""
+        import json
+        with open(filepath, 'r') as f:
+            data = json.load(f)
+            self.history = data.get("history", [])
+            self.experiments = data.get("experiments", {})
+
+
+# Global metrics tracker instance
+_metrics_tracker = MetricsTracker()
+
+
+def get_metrics_tracker() -> MetricsTracker:
+    """Get the global metrics tracker instance."""
+    global _metrics_tracker
+    return _metrics_tracker
+
+
+def reset_metrics_tracker():
+    """Reset the global metrics tracker."""
+    global _metrics_tracker
+    _metrics_tracker = MetricsTracker()
+
+
+def record_metrics(
+    iteration: int,
+    accuracy: float,
+    precision: float = None,
+    recall: float = None,
+    f1: float = None,
+    brier_score: float = None,
+    model_type: str = None,
+    features_used: int = None,
+    config: Dict = None,
+    notes: str = None
+) -> Dict[str, Any]:
+    """
+    Record metrics for the current iteration.
+
+    Args:
+        iteration: Iteration number
+        accuracy: Model accuracy
+        precision: Optional precision score
+        recall: Optional recall score
+        f1: Optional F1 score
+        brier_score: Optional Brier score (for calibration)
+        model_type: Type of model used
+        features_used: Number of features used
+        config: Optional configuration dict
+        notes: Optional notes about this iteration
+
+    Returns:
+        Dictionary with recorded metrics
+    """
+    tracker = get_metrics_tracker()
+    record = tracker.record_iteration(
+        iteration=iteration,
+        accuracy=accuracy,
+        precision=precision,
+        recall=recall,
+        f1=f1,
+        brier_score=brier_score,
+        model_type=model_type,
+        features_used=features_used,
+        config=config,
+        notes=notes
+    )
+    return {
+        "status": "success",
+        "record": record,
+        "total_iterations": len(tracker.history)
+    }
+
+
+def get_metrics_history() -> Dict[str, Any]:
+    """
+    Get the full metrics history.
+
+    Returns:
+        Dictionary with metrics history and summary statistics
+    """
+    tracker = get_metrics_tracker()
+    history = tracker.get_history()
+
+    if not history:
+        return {"status": "empty", "message": "No metrics recorded yet"}
+
+    # Extract key metrics for summary
+    accuracies = [h.get("accuracy") for h in history if h.get("accuracy") is not None]
+
+    return {
+        "status": "success",
+        "total_iterations": len(history),
+        "history": history,
+        "summary": {
+            "best_accuracy": max(accuracies) if accuracies else None,
+            "worst_accuracy": min(accuracies) if accuracies else None,
+            "average_accuracy": sum(accuracies) / len(accuracies) if accuracies else None,
+            "improvement": accuracies[-1] - accuracies[0] if len(accuracies) > 1 else 0
+        }
+    }
+
+
+def check_convergence(
+    patience: int = 3,
+    min_improvement: float = 0.005,
+    metric: str = "accuracy"
+) -> Dict[str, Any]:
+    """
+    Check if the model has converged (no significant improvement in recent iterations).
+
+    Args:
+        patience: Number of iterations to look back
+        min_improvement: Minimum improvement to consider (default 0.5%)
+        metric: Metric to check for convergence
+
+    Returns:
+        Dictionary with convergence status and analysis
+    """
+    tracker = get_metrics_tracker()
+    history = tracker.get_history()
+
+    if len(history) < patience:
+        return {
+            "converged": False,
+            "reason": f"Not enough iterations ({len(history)} < {patience})",
+            "should_continue": True
+        }
+
+    # Get recent metric values
+    recent = history[-patience:]
+    values = [h.get(metric) for h in recent if h.get(metric) is not None]
+
+    if len(values) < patience:
+        return {
+            "converged": False,
+            "reason": f"Not enough valid {metric} values in recent history",
+            "should_continue": True
+        }
+
+    # Check for improvement
+    best_recent = max(values)
+    best_before = max(h.get(metric, 0) for h in history[:-patience] if h.get(metric) is not None) if len(history) > patience else 0
+    improvement = best_recent - best_before
+
+    # Check for plateau (low variance in recent iterations)
+    recent_std = np.std(values)
+    is_plateau = recent_std < min_improvement
+
+    # Check if best is recent (still improving)
+    all_values = [h.get(metric) for h in history if h.get(metric) is not None]
+    best_overall = max(all_values)
+    best_is_recent = best_recent >= best_overall
+
+    converged = is_plateau and not best_is_recent
+
+    return {
+        "converged": converged,
+        "is_plateau": is_plateau,
+        "recent_std": float(recent_std),
+        "recent_best": float(best_recent),
+        "overall_best": float(best_overall),
+        "improvement_from_before": float(improvement),
+        "best_is_recent": best_is_recent,
+        "should_continue": not converged and improvement >= -min_improvement,
+        "recommendation": (
+            "Model has converged - consider stopping" if converged
+            else "Model is still improving - continue training" if improvement > min_improvement
+            else "Model is plateauing - try different approach or stop"
+        )
+    }
+
+
+def plot_metrics_history(
+    metrics: List[str] = None,
+    save_path: str = None,
+    show_annotations: bool = True
+) -> Dict[str, Any]:
+    """
+    Plot metrics history over iterations.
+
+    Args:
+        metrics: List of metrics to plot (default: accuracy, f1)
+        save_path: Optional path to save the plot
+        show_annotations: Whether to annotate best points
+
+    Returns:
+        Dictionary with plot information and file path if saved
+    """
+    try:
+        import matplotlib
+        matplotlib.use('Agg')  # Non-interactive backend
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return {"error": "matplotlib not installed. Install with: pip install matplotlib"}
+
+    tracker = get_metrics_tracker()
+    history = tracker.get_history()
+
+    if not history:
+        return {"error": "No metrics recorded yet"}
+
+    metrics = metrics or ["accuracy", "f1"]
+
+    # Create figure
+    fig, axes = plt.subplots(len(metrics), 1, figsize=(10, 4 * len(metrics)), squeeze=False)
+
+    iterations = [h["iteration"] for h in history]
+
+    for idx, metric in enumerate(metrics):
+        ax = axes[idx, 0]
+        values = [h.get(metric) for h in history]
+
+        # Filter out None values
+        valid_points = [(i, v) for i, v in zip(iterations, values) if v is not None]
+        if not valid_points:
+            ax.set_title(f"{metric.title()} - No data")
+            continue
+
+        valid_iters, valid_values = zip(*valid_points)
+
+        # Plot line
+        ax.plot(valid_iters, valid_values, 'b-o', linewidth=2, markersize=8, label=metric)
+
+        # Add annotations for best point
+        if show_annotations and valid_values:
+            best_idx = valid_values.index(max(valid_values))
+            best_iter = valid_iters[best_idx]
+            best_value = valid_values[best_idx]
+            ax.annotate(
+                f'Best: {best_value:.4f}',
+                xy=(best_iter, best_value),
+                xytext=(10, 10),
+                textcoords='offset points',
+                ha='left',
+                fontsize=10,
+                color='green',
+                fontweight='bold',
+                arrowprops=dict(arrowstyle='->', color='green')
+            )
+
+        ax.set_xlabel('Iteration')
+        ax.set_ylabel(metric.title())
+        ax.set_title(f'{metric.title()} Over Iterations')
+        ax.grid(True, alpha=0.3)
+        ax.legend()
+
+    plt.tight_layout()
+
+    # Save plot
+    if save_path is None:
+        save_dir = Path(__file__).parent.parent / "plots"
+        save_dir.mkdir(exist_ok=True)
+        save_path = str(save_dir / f"metrics_history_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
+
+    plt.savefig(save_path, dpi=150, bbox_inches='tight')
+    plt.close()
+
+    return {
+        "status": "success",
+        "plot_saved_to": save_path,
+        "metrics_plotted": metrics,
+        "iterations": len(history)
+    }
+
+
+def plot_experiment_comparison(
+    experiment_names: List[str] = None,
+    metric: str = "accuracy",
+    save_path: str = None
+) -> Dict[str, Any]:
+    """
+    Compare metrics across different experiment configurations.
+
+    Args:
+        experiment_names: Names of experiments to compare (default: all)
+        metric: Metric to compare
+        save_path: Optional path to save the plot
+
+    Returns:
+        Dictionary with comparison results and plot path
+    """
+    try:
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return {"error": "matplotlib not installed"}
+
+    global _experiment_results
+
+    if not _experiment_results:
+        return {"error": "No experiments recorded yet"}
+
+    experiments = experiment_names or list(_experiment_results.keys())
+
+    # Collect data for comparison
+    comparison_data = []
+    for exp_name in experiments:
+        if exp_name not in _experiment_results:
+            continue
+        exp = _experiment_results[exp_name]
+        for result in exp.get("results", []):
+            if result.get("status") == "success":
+                cv_data = result.get(f"cv_{metric}", {})
+                comparison_data.append({
+                    "experiment": exp_name,
+                    "config": str(result.get("config", {})),
+                    "mean": cv_data.get("mean", 0),
+                    "std": cv_data.get("std", 0)
+                })
+
+    if not comparison_data:
+        return {"error": "No valid experiment data found"}
+
+    # Create bar chart
+    fig, ax = plt.subplots(figsize=(12, 6))
+
+    x = range(len(comparison_data))
+    means = [d["mean"] for d in comparison_data]
+    stds = [d["std"] for d in comparison_data]
+    labels = [f"{d['experiment']}\n{d['config'][:30]}..." for d in comparison_data]
+
+    bars = ax.bar(x, means, yerr=stds, capsize=5, alpha=0.7)
+
+    # Color the best bar differently
+    best_idx = means.index(max(means))
+    bars[best_idx].set_color('green')
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=45, ha='right', fontsize=8)
+    ax.set_ylabel(f'{metric.title()} Score')
+    ax.set_title(f'Experiment Comparison - {metric.title()}')
+    ax.grid(True, alpha=0.3, axis='y')
+
+    plt.tight_layout()
+
+    # Save plot
+    if save_path is None:
+        save_dir = Path(__file__).parent.parent / "plots"
+        save_dir.mkdir(exist_ok=True)
+        save_path = str(save_dir / f"experiment_comparison_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
+
+    plt.savefig(save_path, dpi=150, bbox_inches='tight')
+    plt.close()
+
+    return {
+        "status": "success",
+        "plot_saved_to": save_path,
+        "experiments_compared": experiments,
+        "best_config": comparison_data[best_idx] if comparison_data else None,
+        "comparison_data": comparison_data
+    }
+
+
+def generate_progress_report() -> Dict[str, Any]:
+    """
+    Generate a comprehensive progress report of the training pipeline.
+
+    Returns:
+        Dictionary with detailed progress analysis
+    """
+    tracker = get_metrics_tracker()
+    history = tracker.get_history()
+
+    if not history:
+        return {"status": "empty", "message": "No progress recorded yet"}
+
+    # Basic stats
+    accuracies = [h.get("accuracy") for h in history if h.get("accuracy") is not None]
+    f1_scores = [h.get("f1") for h in history if h.get("f1") is not None]
+
+    # Analyze trend
+    trend = tracker.get_improvement_trend("accuracy")
+
+    # Get convergence status
+    convergence = check_convergence()
+
+    # Get best iteration
+    best = tracker.get_best_iteration("accuracy")
+
+    report = {
+        "status": "success",
+        "total_iterations": len(history),
+        "metrics_summary": {
+            "accuracy": {
+                "current": accuracies[-1] if accuracies else None,
+                "best": max(accuracies) if accuracies else None,
+                "worst": min(accuracies) if accuracies else None,
+                "average": sum(accuracies) / len(accuracies) if accuracies else None,
+                "improvement": accuracies[-1] - accuracies[0] if len(accuracies) > 1 else 0
+            },
+            "f1": {
+                "current": f1_scores[-1] if f1_scores else None,
+                "best": max(f1_scores) if f1_scores else None,
+                "average": sum(f1_scores) / len(f1_scores) if f1_scores else None
+            } if f1_scores else None
+        },
+        "trend_analysis": trend,
+        "convergence_status": convergence,
+        "best_iteration": best,
+        "recommendations": []
+    }
+
+    # Generate recommendations
+    if convergence.get("converged"):
+        report["recommendations"].append("Model has converged - stopping is recommended")
+    elif trend.get("trend") == "declining":
+        report["recommendations"].append("Model performance is declining - review recent changes")
+    elif trend.get("is_converged"):
+        report["recommendations"].append("Model is plateauing - try different approach (features, model type, hyperparameters)")
+    else:
+        report["recommendations"].append("Model is still improving - continue training")
+
+    if accuracies and max(accuracies) < 0.65:
+        report["recommendations"].append("Consider engineering more predictive features")
+
+    return report
+
+
+def save_metrics_report(filepath: str = None) -> Dict[str, Any]:
+    """
+    Save a comprehensive metrics report to a file.
+
+    Args:
+        filepath: Path to save the report (default: auto-generated)
+
+    Returns:
+        Dictionary with save status and file path
+    """
+    tracker = get_metrics_tracker()
+
+    if filepath is None:
+        report_dir = Path(__file__).parent.parent / "reports"
+        report_dir.mkdir(exist_ok=True)
+        filepath = str(report_dir / f"metrics_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
+
+    report = generate_progress_report()
+    report["raw_history"] = tracker.get_history()
+
+    import json
+    with open(filepath, 'w') as f:
+        json.dump(report, f, indent=2, default=str)
+
+    return {
+        "status": "success",
+        "report_saved_to": filepath,
+        "iterations_recorded": len(tracker.get_history())
+    }

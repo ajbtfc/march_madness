@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Callable
 from .base import Agent, ToolRegistry
 from .checkpoint import CheckpointManager, CheckpointContext
 from .ollama_client import OllamaClient, OllamaConfig, create_client
-from .tools import create_tool_registry
+from .tools import create_tool_registry, record_metrics, check_convergence, get_metrics_tracker, reset_metrics_tracker
 from .specialized_agents import create_agent_team
 
 logger = logging.getLogger(__name__)
@@ -48,6 +48,10 @@ class PipelineConfig:
     ollama_model: str = "llama3.2"
     ollama_base_url: str = "http://localhost:11434"
     use_mock_llm: bool = False  # For testing without Ollama
+    # Convergence settings
+    convergence_patience: int = 3  # Stop if no improvement in last N iterations
+    min_improvement: float = 0.005  # Minimum improvement to continue (0.5%)
+    auto_stop_on_convergence: bool = True  # Automatically stop when converged
 
 
 @dataclass
@@ -123,6 +127,9 @@ class Orchestrator:
     def _initialize(self):
         """Initialize all components."""
         logger.info("Initializing orchestrator...")
+
+        # Reset metrics tracker for new run
+        reset_metrics_tracker()
 
         # Create checkpoint manager
         if self.config.checkpoint_enabled:
@@ -336,29 +343,56 @@ class Orchestrator:
                     f"recent tournament years. Report accuracy, precision, recall, and F1 scores."
                 )
 
-                # Extract accuracy from result
+                # Extract accuracy from result and record metrics
                 if result["status"] == "success":
                     self.state.last_evaluation = result
-                    # Try to parse accuracy from the result
+                    # Try to parse metrics from the result
                     result_text = str(result.get("result", ""))
-                    if "accuracy" in result_text.lower():
-                        # Simple extraction - in practice would be more robust
-                        import re
-                        match = re.search(r'accuracy[:\s]+(\d+\.?\d*)', result_text.lower())
+                    import re
+
+                    # Extract various metrics
+                    metrics_found = {}
+                    for metric_name in ["accuracy", "precision", "recall", "f1"]:
+                        match = re.search(rf'{metric_name}[:\s]+(\d+\.?\d*)', result_text.lower())
                         if match:
-                            accuracy = float(match.group(1))
-                            if accuracy < 1:  # It's a decimal
-                                accuracy = accuracy
-                            else:  # It's a percentage
-                                accuracy = accuracy / 100
-                            if accuracy > self.state.best_accuracy:
-                                self.state.best_accuracy = accuracy
-                                logger.info(f"New best accuracy: {accuracy:.4f}")
+                            value = float(match.group(1))
+                            if value > 1:  # It's a percentage
+                                value = value / 100
+                            metrics_found[metric_name] = value
+
+                    accuracy = metrics_found.get("accuracy", 0)
+
+                    if accuracy > 0:
+                        # Record metrics for visualization
+                        record_metrics(
+                            iteration=self.state.iteration,
+                            accuracy=accuracy,
+                            precision=metrics_found.get("precision"),
+                            recall=metrics_found.get("recall"),
+                            f1=metrics_found.get("f1"),
+                            model_type=self.config.model_type,
+                            notes=f"Iteration {self.state.iteration}"
+                        )
+
+                        if accuracy > self.state.best_accuracy:
+                            self.state.best_accuracy = accuracy
+                            logger.info(f"New best accuracy: {accuracy:.4f}")
 
                 # Check if we've reached target
                 if self.state.best_accuracy >= self.config.target_accuracy:
                     logger.info(f"Target accuracy reached: {self.state.best_accuracy:.4f}")
                     break
+
+                # Check for convergence (no significant improvement)
+                if self.config.auto_stop_on_convergence and self.state.iteration >= self.config.convergence_patience:
+                    convergence_result = check_convergence(
+                        patience=self.config.convergence_patience,
+                        min_improvement=self.config.min_improvement
+                    )
+                    if convergence_result.get("converged"):
+                        logger.info(f"Model converged - {convergence_result.get('recommendation')}")
+                        logger.info(f"Best accuracy achieved: {self.state.best_accuracy:.4f}")
+                        break
 
                 # If not last iteration, run research and improvement cycle
                 if self.state.iteration < self.config.max_iterations:
@@ -416,6 +450,28 @@ class Orchestrator:
         if self.state.start_time and self.state.end_time:
             duration = (self.state.end_time - self.state.start_time).total_seconds()
 
+        # Generate final metrics visualization and report
+        from .tools import plot_metrics_history, save_metrics_report, get_metrics_tracker
+        plot_result = None
+        report_result = None
+
+        tracker = get_metrics_tracker()
+        if tracker.get_history():
+            try:
+                plot_result = plot_metrics_history(
+                    metrics=["accuracy", "f1"],
+                    show_annotations=True
+                )
+                logger.info(f"Metrics plot saved to: {plot_result.get('plot_saved_to')}")
+            except Exception as e:
+                logger.warning(f"Could not generate plot: {e}")
+
+            try:
+                report_result = save_metrics_report()
+                logger.info(f"Metrics report saved to: {report_result.get('report_saved_to')}")
+            except Exception as e:
+                logger.warning(f"Could not save report: {e}")
+
         result = {
             "success": success,
             "final_stage": self.state.stage.value,
@@ -423,7 +479,9 @@ class Orchestrator:
             "best_accuracy": self.state.best_accuracy,
             "duration_seconds": duration,
             "errors": self.state.errors,
-            "history": self.state.history
+            "history": self.state.history,
+            "metrics_plot": plot_result.get("plot_saved_to") if plot_result else None,
+            "metrics_report": report_result.get("report_saved_to") if report_result else None
         }
 
         # Save final checkpoint
@@ -439,6 +497,8 @@ class Orchestrator:
         logger.info(f"Iterations: {self.state.iteration}")
         if duration:
             logger.info(f"Duration: {duration:.1f}s")
+        if result.get("metrics_plot"):
+            logger.info(f"View progress plot: {result['metrics_plot']}")
         logger.info("=" * 60)
 
         return result
@@ -589,6 +649,45 @@ class Orchestrator:
             "2) Top 3 model/hyperparameter changes to try "
             "3) Any data that's available but not being used "
             "Be specific and actionable."
+        )
+
+    def plot_progress(self, save_path: str = None) -> Dict[str, Any]:
+        """
+        Plot the metrics history showing model improvement over iterations.
+
+        Args:
+            save_path: Optional custom path to save the plot
+
+        Returns:
+            Dictionary with plot information
+        """
+        from .tools import plot_metrics_history
+        return plot_metrics_history(
+            metrics=["accuracy", "f1"],
+            save_path=save_path,
+            show_annotations=True
+        )
+
+    def get_progress_report(self) -> Dict[str, Any]:
+        """
+        Generate a comprehensive progress report.
+
+        Returns:
+            Dictionary with detailed progress analysis and recommendations
+        """
+        from .tools import generate_progress_report
+        return generate_progress_report()
+
+    def get_convergence_status(self) -> Dict[str, Any]:
+        """
+        Check if the model has converged.
+
+        Returns:
+            Dictionary with convergence status and recommendations
+        """
+        return check_convergence(
+            patience=self.config.convergence_patience,
+            min_improvement=self.config.min_improvement
         )
 
 

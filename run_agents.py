@@ -49,6 +49,9 @@ def interactive_mode(orchestrator: Orchestrator):
     print("  research     - Run research to identify improvements")
     print("  improve [area] - Research and create tools (area: features/models/data)")
     print("  suggest      - Quick suggestions without creating tools")
+    print("  plot         - Plot metrics history (saves to plots/ folder)")
+    print("  report       - Generate progress report with recommendations")
+    print("  convergence  - Check if model has converged")
     print("  checkpoints  - List checkpoints")
     print("  resume <id>  - Resume from checkpoint")
     print("  full         - Run full pipeline")
@@ -79,6 +82,9 @@ def interactive_mode(orchestrator: Orchestrator):
                 print("  research     - Run research to identify improvements")
                 print("  improve [area] - Research and create tools (area: features/models/data)")
                 print("  suggest      - Quick suggestions without creating tools")
+                print("  plot         - Plot metrics history (saves to plots/ folder)")
+                print("  report       - Generate progress report with recommendations")
+                print("  convergence  - Check if model has converged")
                 print("  checkpoints  - List checkpoints")
                 print("  resume <id>  - Resume from checkpoint")
                 print("  full         - Run full pipeline")
@@ -187,12 +193,63 @@ def interactive_mode(orchestrator: Orchestrator):
                 print(f"\nPipeline result: {'Success' if result['success'] else 'Failed'}")
                 print(f"Best accuracy: {result['best_accuracy']:.4f}")
 
+            elif cmd == "plot":
+                print("\nGenerating metrics plot...")
+                result = orchestrator.plot_progress()
+                if result.get("error"):
+                    print(f"Error: {result['error']}")
+                else:
+                    print(f"Plot saved to: {result.get('plot_saved_to')}")
+                    print(f"Metrics plotted: {result.get('metrics_plotted')}")
+                    print(f"Iterations included: {result.get('iterations')}")
+
+            elif cmd == "report":
+                print("\nGenerating progress report...")
+                report = orchestrator.get_progress_report()
+                if report.get("status") == "empty":
+                    print("No metrics recorded yet. Run the pipeline first.")
+                else:
+                    print("\n" + "=" * 50)
+                    print("PROGRESS REPORT")
+                    print("=" * 50)
+                    print(f"\nTotal iterations: {report.get('total_iterations', 0)}")
+
+                    summary = report.get('metrics_summary', {})
+                    if summary.get('accuracy'):
+                        acc = summary['accuracy']
+                        print(f"\nAccuracy:")
+                        print(f"  Current: {acc.get('current', 'N/A'):.4f}" if acc.get('current') else "  Current: N/A")
+                        print(f"  Best:    {acc.get('best', 'N/A'):.4f}" if acc.get('best') else "  Best: N/A")
+                        print(f"  Average: {acc.get('average', 'N/A'):.4f}" if acc.get('average') else "  Average: N/A")
+                        print(f"  Improvement: {acc.get('improvement', 0):.4f}")
+
+                    trend = report.get('trend_analysis', {})
+                    print(f"\nTrend: {trend.get('trend', 'unknown')}")
+                    print(f"Converged: {trend.get('is_converged', False)}")
+
+                    print("\nRecommendations:")
+                    for rec in report.get('recommendations', []):
+                        print(f"  - {rec}")
+
+            elif cmd == "convergence":
+                print("\nChecking convergence status...")
+                result = orchestrator.get_convergence_status()
+                print(f"\nConverged: {result.get('converged', False)}")
+                print(f"Recent best: {result.get('recent_best', 'N/A')}")
+                print(f"Overall best: {result.get('overall_best', 'N/A')}")
+                print(f"Is plateau: {result.get('is_plateau', False)}")
+                print(f"\nRecommendation: {result.get('recommendation', 'N/A')}")
+
             elif cmd == "full":
                 print("\nRunning full pipeline...")
                 result = orchestrator.run()
                 print(f"\nPipeline result: {'Success' if result['success'] else 'Failed'}")
                 print(f"Best accuracy: {result['best_accuracy']:.4f}")
                 print(f"Iterations: {result['iterations']}")
+                if result.get('metrics_plot'):
+                    print(f"Metrics plot: {result['metrics_plot']}")
+                if result.get('metrics_report'):
+                    print(f"Full report: {result['metrics_report']}")
 
             else:
                 print(f"Unknown command: {cmd}. Type 'help' for available commands.")
